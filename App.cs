@@ -19,8 +19,8 @@ using System.Windows.Shapes;
 [assembly: AssemblyProduct("FRAMEUP")]
 [assembly: AssemblyCompany("FRAMEUP")]
 [assembly: AssemblyCopyright("FRAMEUP")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace Frameup
 {
@@ -94,6 +94,7 @@ namespace Frameup
         bool ocupado;
         bool diagnosticoFeito;
         bool marcandoPerfil;
+        bool contaConferida;
         string pagina = "Inicio";
 
         static readonly Color Verde = Cor("#4ADE80");
@@ -619,18 +620,41 @@ namespace Frameup
             Achar<TextBlock>("InfoGpu").ToolTip = info.Gpu;
             AtualizarEstado();
 
+            if (!contaConferida)
+            {
+                contaConferida = true;
+                var contas = await Task.Run(() => Otimizador.ContaDiferente());
+                if (contas != null)
+                {
+                    motor.Log("Aberto como " + contas[0] + ", mas a sessão é de " + contas[1]);
+                    await Dialogo("Conta diferente",
+                        Paragrafo("O FRAMEUP foi aberto como administrador com a conta " + contas[0] + ", mas quem está usando o PC é " + contas[1] + ".\n\nModo de Jogo, visual, mouse, teclado, dicas e a limpeza de temporários vão valer para a conta " + contas[0] + ", não para a sua.\n\nPara otimizar a sua conta, entre no Windows com uma conta de administrador ou torne a sua conta administradora."),
+                        new OpcaoDialogo("Entendi", "Botao", 0));
+                }
+            }
+
             if (motor.BackupInvalido)
             {
-                await Dialogo("Backup danificado",
-                    Paragrafo("O arquivo de backup do FRAMEUP está danificado. Para proteger seu PC, as otimizações ficam bloqueadas.\n\nSe quiser voltar ao estado anterior, use a Restauração do Sistema do Windows (ponto \"FRAMEUP - antes da otimizacao\").\n\nArquivo: " + motor.ArquivoBackup),
-                    new OpcaoDialogo("Entendi", "Botao", 0));
+                int escolha = await Dialogo("Backup danificado",
+                    Paragrafo("O arquivo de backup do FRAMEUP está danificado. Para proteger seu PC, as otimizações ficam bloqueadas.\n\nSe quiser voltar ao estado anterior, use primeiro a Restauração do Sistema do Windows (ponto \"FRAMEUP - antes da otimizacao\").\n\nDepois, \"Arquivar e recomeçar\" guarda o arquivo danificado com outro nome e libera o FRAMEUP com um backup novo. Os valores do arquivo antigo não poderão mais ser desfeitos pelo FRAMEUP.\n\nArquivo: " + motor.ArquivoBackup),
+                    new OpcaoDialogo("Manter bloqueado", "Botao", 0), new OpcaoDialogo("Arquivar e recomeçar", "BotaoAviso", 1));
+                if (escolha == 1)
+                {
+                    string erro = null;
+                    try { motor.ArquivarBackupDanificado(); }
+                    catch (Exception ex) { erro = ex.Message; motor.Log("Não arquivou o backup danificado: " + erro); }
+                    if (erro == null) Toast("Backup antigo arquivado. O FRAMEUP está liberado.", Verde);
+                    else await Dialogo("Não deu certo", Paragrafo(erro), new OpcaoDialogo("OK", "Botao", 0));
+                    AtualizarEstado();
+                }
             }
         }
 
-        static bool Tentar(Func<bool> f)
+        bool Tentar(Func<bool> f)
         {
             if (f == null) return false;
-            try { return f(); } catch { return false; }
+            try { return f(); }
+            catch (Exception ex) { motor.Log("Leitura de estado falhou: " + ex.Message); return false; }
         }
 
         async void AtualizarEstado()

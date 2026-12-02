@@ -5,6 +5,7 @@ rem      compilar.bat captura    -> gera a versao que tira prints para o anuncio
 setlocal
 cd /d "%~dp0"
 set "NET=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
+if not exist "%NET%\csc.exe" set "NET=%WINDIR%\Microsoft.NET\Framework\v4.0.30319"
 set "REFS=/r:"%NET%\WPF\PresentationFramework.dll" /r:"%NET%\WPF\PresentationCore.dll" /r:"%NET%\WPF\WindowsBase.dll" /r:"%NET%\System.Xaml.dll" /r:System.Management.dll /r:System.Web.Extensions.dll"
 
 if /i "%~1"=="captura" (

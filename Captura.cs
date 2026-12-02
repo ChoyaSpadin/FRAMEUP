@@ -45,7 +45,7 @@ namespace Frameup
                     { "prioridade", "CPU e GPU dão preferência ao jogo sobre tarefas de fundo." },
                     { "visual", "Menos transparência e animações. As fontes continuam suaves." },
                     { "dicas", "Sem dicas, sugestões e apps instalados sozinhos pelo Windows." },
-                    { "limpeza", "1.284 MB liberados. Arquivos em uso foram mantidos." },
+                    { "limpeza", "1.284 MB liberados. Arquivos em uso ou de menos de 24 h foram mantidos." },
                     { "dns", "Endereços de sites e servidores serão consultados de novo." }
                 };
                 foreach (var et in t.Etapas) Tela.MostrarResultado(et.Icone, et.Detalhe, et.Linha, Resultado.Ok(detalhes[et.Ajuste.Id]), false);

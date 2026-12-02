@@ -23,6 +23,15 @@ Aplicativo desktop para Windows 10 e 11 que deixa o PC mais leve para jogar em *
 - Não mexe em drivers, serviços do sistema nem BIOS.
 - Não instala nada e não fica rodando depois de fechado.
 - Não coleta nem envia nenhum dado.
+- Não apaga temporários com menos de 24 horas (podem ser de um instalador ainda rodando).
+
+## 🔒 Como o desfazer é protegido
+
+- Antes de mudar qualquer valor, o original é gravado num backup em `C:\ProgramData\FRAMEUP`.
+- A pasta só aceita escrita de Administradores e do SYSTEM.
+- O backup só é aceito se cada item for um dos valores que o FRAMEUP realmente altera. Um arquivo forjado não consegue fazer o *Desfazer* gravar em outro lugar do registro.
+- Se o backup estiver danificado, o FRAMEUP bloqueia as alterações e oferece arquivá-lo e recomeçar.
+- Se o app for aberto como administrador com outra conta do Windows, ele avisa que os ajustes de usuário vão para essa outra conta.
 
 ## 🛠️ Tecnologias
 
@@ -53,3 +62,7 @@ compilar.bat
 O `FRAMEUP.exe` é gerado na pasta acima desta. O programa pede permissão de administrador ao abrir, porque altera configurações do sistema.
 
 > Se o Windows mostrar "O Windows protegeu o computador" (SmartScreen), clique em **Mais informações → Executar assim mesmo**. Isso acontece com qualquer programa novo que ainda não tem assinatura digital.
+
+## 📄 Licença
+
+[MIT](LICENSE)

@@ -15,6 +15,15 @@ namespace Frameup
 {
     public static class Limpador
     {
+        // Para registrar falhas no log do FRAMEUP (definido pelo Otimizador).
+        internal static Action<string> Registrar;
+
+        static void Log(string texto)
+        {
+            var r = Registrar;
+            if (r != null) r(texto);
+        }
+
         const uint DELETE = 0x00010000, LER_ATRIBUTOS = 0x80, GRAVAR_ATRIBUTOS = 0x100;
         const uint COMPARTILHAR_TUDO = 7, ABRIR_EXISTENTE = 3;
         const uint NAO_SEGUIR_ATALHO = 0x00200000, ABRIR_PASTAS = 0x02000000;
@@ -97,25 +106,28 @@ namespace Frameup
                     return CaminhoReal(h);
                 }
             }
-            catch { return null; }
+            catch (Exception e) { Log("Não abriu " + pasta + ": " + e.Message); return null; }
         }
 
         // Apaga o conteúdo da pasta (não a pasta em si) e devolve os bytes liberados.
         // "protegida" é a pasta do próprio programa, que nunca é apagada.
-        public static long LimparConteudo(string raizReal, string protegida)
+        // Arquivos e pastas criados ou alterados há menos de "idadeMinima" ficam
+        // (ex.: um instalador que ainda está rodando ou espera reiniciar).
+        public static long LimparConteudo(string raizReal, string protegida, TimeSpan idadeMinima)
         {
+            long limite = DateTime.UtcNow.Subtract(idadeMinima).ToFileTimeUtc();
             long total = 0;
-            foreach (var item in Listar(raizReal)) total += Apagar(item, raizReal, protegida);
+            foreach (var item in Listar(raizReal)) total += Apagar(item, raizReal, protegida, limite);
             return total;
         }
 
         static string[] Listar(string pasta)
         {
             try { return Directory.GetFileSystemEntries(pasta); }
-            catch { return new string[0]; }
+            catch (Exception e) { Log("Não listou " + pasta + ": " + e.Message); return new string[0]; }
         }
 
-        static long Apagar(string caminho, string raizReal, string protegida)
+        static long Apagar(string caminho, string raizReal, string protegida, long limite)
         {
             long bytes = 0;
             try
@@ -135,7 +147,10 @@ namespace Frameup
 
                     // Entra só em pastas de verdade; de um atalho, apaga só o atalho.
                     if (pasta && !atalho)
-                        foreach (var filho in Listar(real)) bytes += Apagar(filho, raizReal, protegida);
+                        foreach (var filho in Listar(real)) bytes += Apagar(filho, raizReal, protegida, limite);
+
+                    // Recente demais: fica (a pasta pode ter tido só o conteúdo antigo limpo).
+                    if (Math.Max(i.Criado, i.Escrita) > limite) return bytes;
 
                     if ((i.Atributos & ATTR_SOMENTE_LEITURA) != 0)
                     {
@@ -149,7 +164,7 @@ namespace Frameup
                     if (apagou && !pasta) bytes += ((long)i.TamanhoAlto << 32) | i.TamanhoBaixo;
                 }
             }
-            catch { }
+            catch (Exception e) { Log("Não apagou " + caminho + ": " + e.Message); }
             return bytes;
         }
     }

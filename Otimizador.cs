@@ -13,6 +13,7 @@ using System.IO;
 using System.Linq;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -87,7 +88,7 @@ namespace Frameup
 
     public class Otimizador
     {
-        public const string Versao = "1.1";
+        public const string Versao = "1.2";
         internal const string GuidPlanoFrameup = "7f3c1e2a-5b8d-4c6e-9a1f-2d4b6c8e0f13";
         internal const string GuidAltoDesempenho = "8c5e7fda-e8bf-4a96-9a85-cf2a7bb5ef5d";
         internal const string GuidDesempenhoMaximo = "e9a42b02-d5df-448d-aa00-03f14749eb61";
@@ -103,6 +104,60 @@ namespace Frameup
             "SubscribedContent-338388Enabled", "SubscribedContent-338389Enabled", "SubscribedContent-310093Enabled",
             "SubscribedContent-353698Enabled", "SystemPaneSuggestionsEnabled", "SoftLandingEnabled", "SilentInstalledAppsEnabled"
         };
+
+        // Todo valor de registro que o FRAMEUP pode alterar, com o ajuste (grupo) dono dele.
+        // Um item de backup só é aceito se estiver nesta lista: assim, um arquivo de
+        // backup forjado não consegue fazer o "Desfazer" gravar em outro lugar do registro.
+        static readonly Dictionary<string, string> GrupoDoValor = MontarValoresConhecidos();
+
+        static Dictionary<string, string> MontarValoresConhecidos()
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Action<string, string, string, string[]> add = (grupo, raiz, caminho, nomes) =>
+            {
+                foreach (var n in nomes) d[raiz + "\\" + caminho + "|" + n] = grupo;
+            };
+            add("modojogo", "HKCU", @"Software\Microsoft\GameBar", new[] { "AutoGameModeEnabled", "AllowAutoGameMode" });
+            add("gravacao", "HKCU", @"System\GameConfigStore", new[] { "GameDVR_Enabled" });
+            add("gravacao", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\GameDVR", new[] { "AppCaptureEnabled" });
+            add("prioridade", "HKLM", Perfil, new[] { "SystemResponsiveness" });
+            add("prioridade", "HKLM", PerfilJogos, new[] { "GPU Priority", "Priority", "Scheduling Category", "SFIO Priority" });
+            add("visual", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", new[] { "EnableTransparency" });
+            add("visual", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", new[] { "TaskbarAnimations" });
+            add("visual", "HKCU", @"Control Panel\Desktop\WindowMetrics", new[] { "MinAnimate" });
+            add("dicas", "HKCU", Conteudo, Sugestoes);
+            add("efeitos", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", new[] { "VisualFXSetting" });
+            add("efeitos", "HKCU", @"Control Panel\Desktop", new[] { "UserPreferencesMask", "FontSmoothing" });
+            add("mouse", "HKCU", @"Control Panel\Mouse", new[] { "MouseSpeed", "MouseThreshold1", "MouseThreshold2" });
+            add("teclado", "HKCU", @"Control Panel\Keyboard", new[] { "KeyboardDelay", "KeyboardSpeed" });
+            add("appsfundo", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", new[] { "GlobalUserDisabled" });
+            add("appsfundo", "HKCU", @"Software\Microsoft\Windows\CurrentVersion\Search", new[] { "BackgroundAppGlobalToggle" });
+            add("rede", "HKLM", Perfil, new[] { "NetworkThrottlingIndex" });
+            return d;
+        }
+
+        // Uma chave criada só é aceita no backup se for uma das chaves da lista acima
+        // ou uma pasta acima delas.
+        static bool ChaveConhecida(string chave)
+        {
+            return GrupoDoValor.Keys.Any(id =>
+            {
+                string k = id.Substring(0, id.IndexOf('|'));
+                return string.Equals(k, chave, StringComparison.OrdinalIgnoreCase)
+                    || k.StartsWith(chave + "\\", StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        static readonly Regex GuidValido = new Regex(@"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", RegexOptions.IgnoreCase);
+
+        // Para quem não tem instância (métodos estáticos e o Limpador) também registrar erros.
+        static Action<string> logGlobal;
+
+        internal static void LogEstatico(string texto)
+        {
+            var l = logGlobal;
+            if (l != null) l(texto);
+        }
 
         public readonly string PastaDados;
         public readonly string ArquivoBackup;
@@ -126,7 +181,32 @@ namespace Frameup
             ArquivoBackup = Path.Combine(PastaDados, "backup-" + sid + ".json");
             ArquivoLog = Path.Combine(PastaDados, "log.txt");
             pastaDoPrograma = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            logGlobal = Log;
+            Limpador.Registrar = Log;
+            ProtegerPasta();
             Backup = LerBackup();
+        }
+
+        // Por padrão, qualquer usuário pode criar arquivos dentro de uma pasta de
+        // ProgramData. Como o FRAMEUP roda como administrador e confia no backup,
+        // a pasta passa a aceitar escrita só de Administradores e do SYSTEM.
+        void ProtegerPasta()
+        {
+            try
+            {
+                var regras = new DirectorySecurity();
+                regras.SetAccessRuleProtection(true, false);
+                var heranca = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+                regras.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+                    FileSystemRights.FullControl, heranca, PropagationFlags.None, AccessControlType.Allow));
+                regras.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
+                    FileSystemRights.FullControl, heranca, PropagationFlags.None, AccessControlType.Allow));
+                regras.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null),
+                    FileSystemRights.ReadAndExecute, heranca, PropagationFlags.None, AccessControlType.Allow));
+                if (Directory.Exists(PastaDados)) Directory.SetAccessControl(PastaDados, regras);
+                else Directory.CreateDirectory(PastaDados, regras);
+            }
+            catch (Exception e) { Log("Não protegeu a pasta de dados: " + e.Message); }
         }
 
         // ------------------------------------------------------------ log e backup
@@ -150,7 +230,20 @@ namespace Frameup
             if (!File.Exists(ArquivoBackup)) return new Backup();
             try
             {
-                string texto = File.ReadAllText(ArquivoBackup, Encoding.UTF8);
+                return ValidarBackup(File.ReadAllText(ArquivoBackup, Encoding.UTF8));
+            }
+            catch (Exception e)
+            {
+                BackupInvalido = true;
+                Log("Backup ilegível em " + ArquivoBackup + ": " + e.Message);
+                return new Backup();
+            }
+        }
+
+        // Lê e confere um backup. Lança InvalidDataException se algo não bater.
+        static Backup ValidarBackup(string texto)
+        {
+            {
                 var serial = new JavaScriptSerializer();
 
                 // Campo ausente viraria "false" ao desserializar, e isso apagaria um
@@ -179,6 +272,10 @@ namespace Frameup
                     if (i == null || string.IsNullOrEmpty(i.Id) || (i.Raiz != "HKCU" && i.Raiz != "HKLM") ||
                         string.IsNullOrEmpty(i.Caminho) || string.IsNullOrEmpty(i.Nome))
                         throw new InvalidDataException("item de backup incompleto");
+                    string grupo;
+                    if (!string.Equals(i.Id, i.Raiz + "\\" + i.Caminho + "|" + i.Nome, StringComparison.OrdinalIgnoreCase) ||
+                        !GrupoDoValor.TryGetValue(i.Id, out grupo) || grupo != i.Grupo)
+                        throw new InvalidDataException("valor desconhecido no backup: " + i.Id);
                     if (i.Existia)
                     {
                         RegistryValueKind tipo;
@@ -188,15 +285,28 @@ namespace Frameup
                     }
                 }
                 foreach (var c in b.ChavesCriadas)
-                    if (c == null || !(c.StartsWith(@"HKCU\") || c.StartsWith(@"HKLM\")))
+                    if (c == null || !(c.StartsWith(@"HKCU\") || c.StartsWith(@"HKLM\")) || !ChaveConhecida(c))
                         throw new InvalidDataException("chave inválida no backup");
+                // O plano original vai para a linha de comando do powercfg: só um GUID puro.
+                if (!string.IsNullOrEmpty(b.PlanoOriginal) &&
+                    (!GuidValido.IsMatch(b.PlanoOriginal) || string.Equals(b.PlanoOriginal, GuidPlanoFrameup, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("plano de energia inválido no backup");
                 return b;
             }
-            catch (Exception e)
+        }
+
+        // Um backup danificado bloqueia tudo. Esta saída guarda o arquivo ruim com
+        // outro nome (para consulta) e recomeça com um backup vazio.
+        public void ArquivarBackupDanificado()
+        {
+            lock (trava)
             {
-                BackupInvalido = true;
-                Log("Backup ilegível em " + ArquivoBackup + ": " + e.Message);
-                return new Backup();
+                if (!BackupInvalido) return;
+                string destino = ArquivoBackup + ".danificado-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                if (File.Exists(ArquivoBackup)) File.Move(ArquivoBackup, destino);
+                Log("Backup danificado arquivado em " + destino);
+                Backup = new Backup();
+                BackupInvalido = false;
             }
         }
 
@@ -277,6 +387,9 @@ namespace Frameup
             {
                 GarantirBackupValido();
                 string id = raiz + "\\" + caminho + "|" + nome;
+                string dono;
+                if (!GrupoDoValor.TryGetValue(id, out dono) || dono != grupo)
+                    throw new InvalidOperationException("Valor fora da lista de valores conhecidos: " + id);
                 ItemBackup novoItem = null;
 
                 using (var r = AbrirRaiz(raiz))
@@ -342,30 +455,20 @@ namespace Frameup
                     if (string.Equals(arquivo, ArquivoBackup, StringComparison.OrdinalIgnoreCase)) continue;
                     try
                     {
-                        var b = new JavaScriptSerializer().Deserialize<Backup>(File.ReadAllText(arquivo, Encoding.UTF8));
-                        if (b != null) lista.Add(b);
+                        lista.Add(ValidarBackup(File.ReadAllText(arquivo, Encoding.UTF8)));
                     }
-                    catch { }
+                    catch (Exception e) { Log("Backup de outra conta ignorado (" + Path.GetFileName(arquivo) + "): " + e.Message); }
                 }
             }
-            catch { }
+            catch (Exception e) { Log("Não leu os backups de outras contas: " + e.Message); }
             return lista;
         }
 
         ItemBackup ItemDeOutraConta(string id)
         {
             foreach (var b in BackupsDeOutrasContas())
-                foreach (var i in b.Registro ?? new List<ItemBackup>())
-                {
-                    if (i == null || !string.Equals(i.Id, id, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!i.Existia) return i;
-                    try
-                    {
-                        Decodificar(i.Valor, (RegistryValueKind)Enum.Parse(typeof(RegistryValueKind), i.Tipo));
-                        return i;
-                    }
-                    catch { }
-                }
+                foreach (var i in b.Registro)
+                    if (string.Equals(i.Id, id, StringComparison.OrdinalIgnoreCase)) return i;
             return null;
         }
 
@@ -377,7 +480,11 @@ namespace Frameup
                 using (var k = r.OpenSubKey(caminho))
                     return k == null ? null : k.GetValue(nome);
             }
-            catch { return null; }
+            catch (Exception e)
+            {
+                LogEstatico("Não leu " + raiz + "\\" + caminho + "|" + nome + ": " + e.Message);
+                return null;
+            }
         }
 
         static string LerTexto(string raiz, string caminho, string nome)
@@ -532,10 +639,13 @@ namespace Frameup
             return m.Success ? m.Value.ToLowerInvariant() : null;
         }
 
+        // Se o powercfg falhar ou travar, lança erro em vez de responder "não existe".
         static bool PlanoExiste(string guid)
         {
             int codigo;
-            return Executar("powercfg.exe", "/list", out codigo).IndexOf(guid, StringComparison.OrdinalIgnoreCase) >= 0;
+            string lista = Executar("powercfg.exe", "/list", out codigo);
+            if (codigo != 0) throw new IOException("O powercfg não respondeu (código " + codigo + ").");
+            return lista.IndexOf(guid, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         // Consulta WMI com prazo: se o serviço do Windows travar, desiste em vez de esperar para sempre.
@@ -559,7 +669,7 @@ namespace Frameup
                         if (v != null) lista.Add(Convert.ToString(v, CultureInfo.InvariantCulture).Trim());
                     }
             }
-            catch { }
+            catch (Exception e) { LogEstatico("WMI falhou (" + consulta + "): " + e.Message); }
             return lista;
         }
 
@@ -586,6 +696,42 @@ namespace Frameup
             var so = Wmi("SELECT Caption FROM Win32_OperatingSystem", "Caption");
             if (so.Count > 0) info.Windows = Regex.Replace(so[0], @"^Microsoft\s+", "");
             return info;
+        }
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern bool WTSQuerySessionInformationW(IntPtr servidor, int sessao, int classe, out IntPtr buffer, out int bytes);
+
+        [DllImport("wtsapi32.dll")]
+        static extern void WTSFreeMemory(IntPtr memoria);
+
+        static string InfoDaSessao(int classe)
+        {
+            IntPtr buffer;
+            int bytes;
+            if (!WTSQuerySessionInformationW(IntPtr.Zero, -1, classe, out buffer, out bytes)) return null;
+            try { return Marshal.PtrToStringUni(buffer); }
+            finally { WTSFreeMemory(buffer); }
+        }
+
+        // Quando um usuário comum digita a senha de OUTRA conta no UAC, o FRAMEUP roda
+        // como essa outra conta e os ajustes de HKCU vão para o perfil dela. Devolve
+        // { conta do FRAMEUP, conta de quem usa o PC } nesse caso, ou null se for a mesma.
+        public static string[] ContaDiferente()
+        {
+            try
+            {
+                string usuario = InfoDaSessao(5), dominio = InfoDaSessao(7);   // WTSUserName, WTSDomainName
+                if (string.IsNullOrEmpty(usuario)) return null;
+                string daSessao = string.IsNullOrEmpty(dominio) ? usuario : dominio + "\\" + usuario;
+                string doPrograma = WindowsIdentity.GetCurrent().Name;
+                if (string.Equals(daSessao, doPrograma, StringComparison.OrdinalIgnoreCase)) return null;
+                return new[] { doPrograma, daSessao };
+            }
+            catch (Exception e)
+            {
+                LogEstatico("Não conferiu a conta da sessão: " + e.Message);
+                return null;
+            }
         }
 
         public static bool TemBateria()
@@ -631,8 +777,26 @@ namespace Frameup
 
         // ------------------------------------------------------------ energia
 
+        // A troca de plano falhou: o plano original sai do backup, para o "Desfazer"
+        // não aparecer sem nada ter mudado.
+        void EsquecerPlanoOriginal()
+        {
+            lock (trava)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(Backup.PlanoOriginal) || PlanoAtivo() == GuidPlanoFrameup) return;
+                    var novo = Backup.Copia();
+                    novo.PlanoOriginal = null;
+                    SalvarBackup(novo);
+                }
+                catch (Exception e) { Log("Não limpou o plano original do backup: " + e.Message); }
+            }
+        }
+
         public Resultado AtivarPlanoDesempenho()
         {
+            bool gravouAgora = false;
             lock (trava)
             {
                 GarantirBackupValido();
@@ -644,23 +808,43 @@ namespace Frameup
                         : BackupsDeOutrasContas().Select(b => b.PlanoOriginal).FirstOrDefault(x => !string.IsNullOrEmpty(x));
                     if (original != null)
                     {
+                        // Gravado antes de mexer (regra de ouro); se a troca falhar, é apagado de novo.
                         var novo = Backup.Copia();
                         novo.PlanoOriginal = original;
                         SalvarBackup(novo);
+                        gravouAgora = true;
                     }
                 }
             }
 
-            int codigo;
-            if (!PlanoExiste(GuidPlanoFrameup))
+            Resultado falha = null;
+            try
             {
-                Executar("powercfg.exe", "/duplicatescheme " + GuidAltoDesempenho + " " + GuidPlanoFrameup, out codigo);
-                if (codigo != 0 || !PlanoExiste(GuidPlanoFrameup))
-                    return Resultado.Aviso("Este PC não oferece Alto Desempenho (comum em notebooks). Use Configurações > Energia > Melhor desempenho.");
-                Executar("powercfg.exe", "/changename " + GuidPlanoFrameup + " \"FRAMEUP Desempenho\" \"Alto desempenho criado pelo FRAMEUP\"", out codigo);
+                int codigo;
+                if (!PlanoExiste(GuidPlanoFrameup))
+                {
+                    Executar("powercfg.exe", "/duplicatescheme " + GuidAltoDesempenho + " " + GuidPlanoFrameup, out codigo);
+                    if (codigo != 0 || !PlanoExiste(GuidPlanoFrameup))
+                        falha = Resultado.Aviso("Este PC não oferece Alto Desempenho (comum em notebooks). Use Configurações > Energia > Melhor desempenho.");
+                    else
+                        Executar("powercfg.exe", "/changename " + GuidPlanoFrameup + " \"FRAMEUP Desempenho\" \"Alto desempenho criado pelo FRAMEUP\"", out codigo);
+                }
+                if (falha == null)
+                {
+                    Executar("powercfg.exe", "/setactive " + GuidPlanoFrameup, out codigo);
+                    if (codigo != 0) falha = Resultado.Erro("Não foi possível ativar o plano de energia.");
+                }
             }
-            Executar("powercfg.exe", "/setactive " + GuidPlanoFrameup, out codigo);
-            if (codigo != 0) return Resultado.Erro("Não foi possível ativar o plano de energia.");
+            catch
+            {
+                if (gravouAgora) EsquecerPlanoOriginal();
+                throw;
+            }
+            if (falha != null)
+            {
+                if (gravouAgora) EsquecerPlanoOriginal();
+                return falha;
+            }
 
             if (TemBateria()) return Resultado.Ok("Ativo. Notebook: jogue na tomada, na bateria ele gasta mais.");
             return Resultado.Ok("Plano \"FRAMEUP Desempenho\" ativo.");
@@ -689,13 +873,15 @@ namespace Frameup
             int codigo;
             string original = Backup.PlanoOriginal;
             bool voltou = false;
-            if (!string.IsNullOrEmpty(original) && PlanoExiste(original))
+            // Se o usuário já trocou de plano por conta própria, a escolha dele fica.
+            bool frameupAtivo = PlanoAtivo() == GuidPlanoFrameup;
+            if (frameupAtivo && !string.IsNullOrEmpty(original) && PlanoExiste(original))
             {
                 Executar("powercfg.exe", "/setactive " + original, out codigo);
                 voltou = codigo == 0;
                 if (!voltou) return Resultado.Erro("Não foi possível reativar o plano de energia original.");
             }
-            if (!voltou && PlanoAtivo() == GuidPlanoFrameup)
+            if (!voltou && frameupAtivo)
                 Executar("powercfg.exe", "/setactive " + GuidEquilibrado, out codigo);
             if (PlanoExiste(GuidPlanoFrameup))
                 Executar("powercfg.exe", "/delete " + GuidPlanoFrameup, out codigo);
@@ -703,6 +889,7 @@ namespace Frameup
             if (PlanoAtivo() == GuidPlanoFrameup) return Resultado.Erro("O plano do FRAMEUP continua ativo.");
             if (PlanoExiste(GuidPlanoFrameup))
                 return Resultado.Aviso("O plano de energia voltou, mas o plano FRAMEUP ficou na lista. Dá para apagar em Opções de Energia.");
+            if (!frameupAtivo) return Resultado.Ok("Plano do FRAMEUP removido. O plano de energia que você usa agora foi mantido.");
             if (!string.IsNullOrEmpty(original) && !voltou) return Resultado.Aviso("O plano original não existe mais; ativado o Equilibrado.");
             return Resultado.Ok("Plano de energia original ativo.");
         }
@@ -945,7 +1132,7 @@ namespace Frameup
 
         // Limpa o conteúdo de cada pasta cujo caminho real termina exatamente como
         // esperado (ex.: "\WER\ReportQueue"). Pasta que não existe é ignorada.
-        long LimparPastas(string[] pastas, string[] finais, out int limpas)
+        long LimparPastas(string[] pastas, string[] finais, TimeSpan idadeMinima, out int limpas)
         {
             string protegida = Limpador.RaizReal(pastaDoPrograma) ?? pastaDoPrograma;
             long bytes = 0;
@@ -960,7 +1147,7 @@ namespace Frameup
                     continue;
                 }
                 limpas++;
-                bytes += Limpador.LimparConteudo(raiz, protegida);
+                bytes += Limpador.LimparConteudo(raiz, protegida, idadeMinima);
             }
             return bytes;
         }
@@ -984,9 +1171,9 @@ namespace Frameup
             pastas.Add(Comum(@"Microsoft\Windows\WER\ReportArchive")); finais.Add(@"\WER\ReportArchive");
             pastas.Add(Comum(@"Microsoft\Windows\WER\ReportQueue")); finais.Add(@"\WER\ReportQueue");
             int limpas;
-            bytesLiberados = LimparPastas(pastas.ToArray(), finais.ToArray(), out limpas);
+            bytesLiberados = LimparPastas(pastas.ToArray(), finais.ToArray(), TimeSpan.FromHours(24), out limpas);
             if (limpas == 0) return Resultado.Aviso("Nenhuma pasta temporária reconhecida; nada foi apagado.");
-            return Resultado.Ok(Mb(bytesLiberados) + " liberados. Arquivos em uso foram mantidos.");
+            return Resultado.Ok(Mb(bytesLiberados) + " liberados. Arquivos em uso ou de menos de 24 h foram mantidos.");
         }
 
         public Resultado LimparShaders(out long bytesLiberados)
@@ -994,7 +1181,7 @@ namespace Frameup
             var pastas = new[] { Local("D3DSCache"), Local(@"NVIDIA\DXCache"), Local(@"NVIDIA\GLCache"), Local(@"AMD\DxCache"), Local(@"AMD\GLCache") };
             var finais = new[] { @"\D3DSCache", @"\NVIDIA\DXCache", @"\NVIDIA\GLCache", @"\AMD\DxCache", @"\AMD\GLCache" };
             int limpas;
-            bytesLiberados = LimparPastas(pastas, finais, out limpas);
+            bytesLiberados = LimparPastas(pastas, finais, TimeSpan.Zero, out limpas);
             if (limpas == 0) return Resultado.Ok("Nenhum cache de shaders encontrado.");
             return Resultado.Ok(Mb(bytesLiberados) + " liberados. Os jogos refazem o cache na primeira vez que abrirem.");
         }
@@ -1056,7 +1243,9 @@ namespace Frameup
             if (BackupInvalido)
                 return new List<Resultado> { Resultado.Erro("O arquivo de backup está danificado. Use a Restauração do Sistema do Windows.") };
 
-            var resultados = new List<Resultado> { RestaurarRegistro(), RestaurarPlano() };
+            var resultados = new List<Resultado> { RestaurarRegistro() };
+            try { resultados.Add(RestaurarPlano()); }
+            catch (Exception e) { resultados.Add(Resultado.Erro("Plano de energia: " + e.Message)); }
             if (resultados.All(r => r.Status != Status.Erro))
             {
                 lock (trava)

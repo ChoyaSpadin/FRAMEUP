@@ -37,7 +37,7 @@ namespace Frameup
             foreach (var v in verificacoes)
             {
                 try { itens.AddRange(v()); }
-                catch { }   // uma verificação que falha não derruba as outras
+                catch (Exception e) { Otimizador.LogEstatico("Diagnóstico (" + v.Method.Name + "): " + e.Message); }   // uma verificação que falha não derruba as outras
             }
             return itens;
         }
