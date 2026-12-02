@@ -4,6 +4,8 @@ Aplicativo desktop para Windows 10 e 11 que deixa o PC mais leve para jogar em *
 
 **[⬇️ Baixar a versão mais recente (Releases)](../../releases/latest)**
 
+> Cada release traz o SHA-256 do `FRAMEUP.exe`. Para conferir se o download veio inteiro e sem alterações, rode no PowerShell `Get-FileHash .\FRAMEUP.exe` e compare.
+
 ![Tela inicial do FRAMEUP depois da otimização](docs/tela-inicio.png)
 
 ## ✨ Funcionalidades
